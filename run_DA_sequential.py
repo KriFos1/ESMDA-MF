@@ -38,11 +38,30 @@ ratio_latent_mean = 0.0
 ratio_latent_std = 0.12
 
 
-def setup_simulators(benchmark_dir, tool_list):
+def setup_simulators(benchmark_dir, tool_list, *, field_wellpath=None, sim_settings=None):
     from EMsim.EM import UTA0D, UTA1D
     global UTA0D_sim, UTA1D_sim, wellpath, TVD, MD, WX, WY
-    with h5py.File(Path(benchmark_dir) / 'globalmodel.h5', 'r') as handle:
-        wellpath = {key: value[:] for key, value in handle['wellpath'].items()}
+    if field_wellpath is None:
+        reference_model = Path(benchmark_dir) / 'globalmodel.h5'
+        with h5py.File(reference_model, 'r') as handle:
+            wellpath = {key: value[:] for key, value in handle['wellpath'].items()}
+    else:
+        required = ('Z', 'Distance', 'X', 'Y', 'Inclination', 'Azimuth')
+        wellpath = {key: np.asarray(field_wellpath[key], dtype=float) for key in required}
+        sizes = {value.shape for value in wellpath.values()}
+        if len(sizes) != 1 or len(next(iter(sizes))) != 2 or next(iter(sizes))[1] != 1 \
+                or not all(np.isfinite(value).all() for value in wellpath.values()):
+            raise ValueError('Field wellpath must contain finite (n, 1) arrays of equal shape')
+        reference_model = Path('field-wellpath.h5').resolve()
+        if reference_model.exists():
+            with h5py.File(reference_model, 'r') as handle:
+                if any(f'wellpath/{key}' not in handle or not np.array_equal(handle[f'wellpath/{key}'][:], value)
+                       for key, value in wellpath.items()):
+                    raise ValueError('Existing field-wellpath.h5 does not match the requested trajectory')
+        else:
+            with h5py.File(reference_model, 'x') as handle:
+                for key, value in wellpath.items():
+                    handle[f'wellpath/{key}'] = value
     TVD, MD, WX, WY = [wellpath[key][:, 0] * meter_to_feet
                        for key in ('Z', 'Distance', 'X', 'Y')]
     tool_path = Path('tool.inp').resolve()
@@ -50,10 +69,13 @@ def setup_simulators(benchmark_dir, tool_list):
         stream.write('freq,sub\n')
         for tool in tool_list:
             freq, sub = ast.literal_eval(tool)
-            stream.write(f'{int(freq[:-3])},{int(sub[:-2])}\n')
-    inputs = {'toolflag': 0, 'datasign': 3, 'anisoflag': 1,
+            stream.write(f'{float(freq[:-3]):g},{float(sub[:-2]):g}\n')
+    settings = {'toolflag': 0, 'datasign': 3, 'anisoflag': 1}
+    if sim_settings is not None:
+        settings.update(sim_settings)
+    inputs = {**settings,
               'toolsetting': str(tool_path),
-              'reference_model': str(Path(benchmark_dir) / 'globalmodel.h5'),
+              'reference_model': str(reference_model),
               'map': {'ratio': [min_ratio, max_ratio]}, 'obsname': 'tvd',
               'assimindex': [[0]], 'datatype': tool_list}
     UTA0D_sim = UTA0D(inputs)
