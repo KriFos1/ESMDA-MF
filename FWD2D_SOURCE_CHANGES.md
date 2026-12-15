@@ -166,7 +166,15 @@ as a failed evaluation; in the LM a failed candidate is simply not accepted.
   optimal 12 10 16, averaging 2 1 2).
 - The benchmark data were generated with that built-in grid. Fixing the name would break
   agreement (native-model χ²/n 0.002–70 with the distribution's grid, compared with 0.000).
-- As a result, `--solver-grid` / `DA_SIM_SOLVER_GRID` have no effect.
+- As a result, `--solver-grid` / `DA_SIM_SOLVER_GRID` have no effect by themselves.
+- Opt-in since 2026-11-01, for field data (`IA/IA_3D_EVALUATION_20261101.md`: the built-in
+  grid is 9.6σ RMS from the exact 1D response on a layered IA model):
+  `apply_solver_grid` (`--apply-solver-grid`, `DA_SIM_APPLY_SOLVER_GRID=1`;
+  `prepare-laplace` / `run_chain_laplace_loop.py` / `run_ia_case.py --solver-grid ...`) makes
+  the worker also write `customgrids.inp`. The worker then checks every solve's
+  `gridRhRvDipAzi` report (kx = (uniform x + 2 optimal x) × averaging x) and fails the
+  evaluation if the solver used another grid. Refined grids need a longer
+  `--evaluation-timeout` (default 180 s).
 
 ## 7. Interface and runtime facts the inversion relies on
 
