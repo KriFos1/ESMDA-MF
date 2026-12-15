@@ -570,7 +570,7 @@ def _build_param_dict(param):
     return dict(zip(('rh', 'rv'), fields)), log_rh, latent
 
 
-def _set_logging_point_state(logging_point_idx):
+def _set_logging_point_state(logging_point_idx, apparent_dip=0.):
     for sim in (UTA0D_sim, UTA1D_sim):
         for key, source in (('tvd', 'Z'), ('MD', 'Distance'), ('X', 'X'), ('ijk', 'Y')):
             sim.tool[key] = wellpath[source][logging_point_idx:logging_point_idx+1, 0] * meter_to_feet
@@ -578,7 +578,11 @@ def _set_logging_point_state(logging_point_idx):
             sim.tool[key] = wellpath[source][logging_point_idx:logging_point_idx+1, 0]
         sim.tool['degwell'] = [np.array([sim.tool['dip'][0], sim.tool['Azim'][0]])]
         sim.tool['nlog'] = 1
-    UTA1D_sim.tool['surface_depth'] = [current_shift['z'] + i * dZ for i in range(dims[2])]
+    bit_tvd = float(wellpath['Z'][logging_point_idx, 0] * meter_to_feet)
+    normal_scale = np.cos(np.deg2rad(apparent_dip))
+    UTA1D_sim.tool['surface_depth'] = [bit_tvd + (current_shift['z'] + i * dZ - bit_tvd) * normal_scale
+                                       for i in range(dims[2])]
+    UTA1D_sim.tool['degform'] = [np.array([float(apparent_dip), 0.])]
 
 
 def component_positions(n_channels):
@@ -592,13 +596,20 @@ def component_positions(n_channels):
     return np.asarray(sorted(positions), dtype=int)
 
 
-def simulate_pred_only(param, logging_point_idx=0, simfidelity='2D'):
+def simulate_pred_only(param, logging_point_idx=0, simfidelity='2D', apparent_dip=0.):
     if simfidelity == '2D':
         parameters, _, _ = _build_param_dict(param)
+        if apparent_dip != 0.:
+            return remote_2d.run_pred(parameters, logging_point_idx, current_shift, wellpath,
+                                      apparent_dip=apparent_dip)
         return remote_2d.run_pred(parameters, logging_point_idx, current_shift, wellpath)
     if simfidelity not in ('0D', '1D'):
         raise ValueError(f'Unknown fidelity {simfidelity}')
-    _set_logging_point_state(logging_point_idx)
+    if simfidelity == '0D' and apparent_dip != 0.:
+        raise ValueError('0D apparent-dip support is not implemented')
+    if not np.isfinite(apparent_dip) or not -90 < apparent_dip < 90:
+        raise ValueError('Apparent dip must be finite and inside (-90, 90) degrees')
+    _set_logging_point_state(logging_point_idx, apparent_dip)
     size = 1 if simfidelity == '0D' else dims[2]
     log_rh = np.asarray(param[:size])
     latent = np.asarray(param[size:])
