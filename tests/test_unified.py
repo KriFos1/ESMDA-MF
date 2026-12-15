@@ -32,7 +32,7 @@ def test_sample_prior_2d_is_blocky_and_laterally_correlated(monkeypatch):
         ne, zero_d, BACKGROUND, RESERVOIR, MODE_STD, .3, .05, projection=False)
     nx, nz = 9, 12
     assert state.shape == (2 * nx * nz, ne)
-    assert covariance.shape == (2 * nx * nz, 2 * nx * nz)
+    assert covariance.shape == (2 * nx * nz,)
     rh = state[:nx * nz].reshape(nx, nz, ne)
     within = ((abs(rh - BACKGROUND) < 5 * MODE_STD) | (abs(rh - RESERVOIR) < 5 * MODE_STD))
     assert within.mean() > .95
@@ -112,3 +112,85 @@ def test_conditional_columns_preserve_modes_and_flip_rarely():
     assert abs(rh[unchanged & (base <= midpoint)].mean() - BACKGROUND) < .05
     assert abs(latent.mean()) < .05
     assert .15 < latent.std() < .4
+
+
+def _switch_runs(column, midpoint):
+    modes = np.asarray(column) > midpoint
+    boundaries = np.r_[0, np.flatnonzero(np.diff(modes.astype(int)) != 0) + 1, len(modes)]
+    return np.diff(boundaries)
+
+
+def test_long_block_mixture_enforces_minimum_runs_and_lateral_persistence(monkeypatch):
+    monkeypatch.setattr(sequential, 'dims', (33, 1, 80))
+    np.random.seed(19)
+    ne, min_cells = 300, 10
+    zero_d = np.where(np.arange(ne) % 5 == 0, RESERVOIR, BACKGROUND)
+    state, _, _ = sequential.sample_prior_2d(
+        ne, zero_d, BACKGROUND, RESERVOIR, MODE_STD, .15, .05,
+        projection=False, prior_style='mixture', min_block_cells=min_cells,
+        fault_fraction=0., fault_min_block_cells=3, within_block_std=.04,
+        interface_jitter=.01, value_correlation=.98)
+    cells = 33 * 80
+    rh = state[:cells].reshape(33, 80, ne)
+    midpoint = .5 * (BACKGROUND + RESERVOIR)
+    for member in range(ne):
+        assert _switch_runs(rh[16, :, member], midpoint).min() >= min_cells
+    assert np.mean(rh[16, 40] > midpoint) == pytest.approx(.2, abs=.01)
+    assert column_correlation(rh, 33, 16, 17) > .95
+    assert column_correlation(rh, 33, 16, 32) > .65
+
+
+def test_long_block_mixture_fault_component_keeps_thin_blocks_discoverable(monkeypatch):
+    monkeypatch.setattr(sequential, 'dims', (17, 1, 80))
+    np.random.seed(23)
+    ne = 250
+    zero_d = np.full(ne, RESERVOIR)
+    state, _, _ = sequential.sample_prior_2d(
+        ne, zero_d, BACKGROUND, RESERVOIR, MODE_STD, .15, .05,
+        projection=False, prior_style='mixture', min_block_cells=10,
+        fault_fraction=1., fault_min_block_cells=3, within_block_std=.04,
+        interface_jitter=.01, value_correlation=.98)
+    rh = state[:17 * 80].reshape(17, 80, ne)
+    midpoint = .5 * (BACKGROUND + RESERVOIR)
+    runs = [_switch_runs(rh[8, :, member], midpoint) for member in range(ne)]
+    assert all(run.min() >= 3 for run in runs)
+    assert np.mean([len(run) - 1 for run in runs]) > 2.5
+
+
+def test_smooth_gaussian_prior_is_correlated_and_bit_conditioned(monkeypatch):
+    monkeypatch.setattr(sequential, 'dims', (17, 1, 40))
+    np.random.seed(29)
+    ne = 300
+    zero_d = np.where(np.arange(ne) % 4 == 0, RESERVOIR, BACKGROUND)
+    state, _, _ = sequential.sample_prior_2d(
+        ne, zero_d, BACKGROUND, RESERVOIR, MODE_STD, .15, .05,
+        projection=False, prior_style='gaussian', dx=5., dz=5.,
+        corr_x_ft=80., corr_z_ft=75.)
+    cells = 17 * 40
+    rh = state[:cells].reshape(17, 40, ne)
+    np.testing.assert_allclose(rh[8, 20], zero_d, atol=1e-10)
+    assert column_correlation(rh, 17, 8, 9) > .9
+    assert column_correlation(rh, 17, 8, 16) > .5
+
+
+def test_long_block_mixture_honors_minimum_run_and_center_mode(monkeypatch):
+    monkeypatch.setattr(sequential, 'dims', (17, 1, 80))
+    np.random.seed(31)
+    ne, min_cells = 200, 10
+    zero_d = np.where(np.arange(ne) % 4 == 0, RESERVOIR, BACKGROUND)
+    state, _, _ = sequential.sample_prior_2d(
+        ne, zero_d, BACKGROUND, RESERVOIR, MODE_STD, .15, .05,
+        projection=False, prior_style='mixture', min_block_cells=min_cells,
+        fault_fraction=0., fault_min_block_cells=3, within_block_std=.04,
+        interface_jitter=.01, value_correlation=.98)
+    cells = 17 * 80
+    rh = state[:cells].reshape(17, 80, ne)
+    midpoint = .5 * (BACKGROUND + RESERVOIR)
+    np.testing.assert_array_equal(rh[8, 40] > midpoint, zero_d > midpoint)
+    run_lengths = []
+    for member in range(ne):
+        for col in range(17):
+            run_lengths.extend(_switch_runs(rh[col, :, member], midpoint))
+    assert min(run_lengths) >= min_cells - 1
+    assert column_correlation(rh, 17, 8, 9) > .9
+    assert column_correlation(rh, 17, 8, 16) > .7
