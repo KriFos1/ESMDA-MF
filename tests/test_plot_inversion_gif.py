@@ -1,3 +1,4 @@
+import json
 import pickle
 
 import numpy as np
@@ -354,3 +355,54 @@ def test_gif_skips_a_newest_checkpoint_that_is_still_being_written(tmp_path, cap
                            '--output', str(tmp_path / 'out.gif')])
     output, count = gif.render(args)
     assert count == 3 and 'still being written' in capsys.readouterr().out
+
+
+def test_dip_panel_uses_selected_map_and_ensemble_without_showing_future_points(tmp_path, monkeypatch):
+    import matplotlib.pyplot as plt
+
+    write_chain(tmp_path)
+    trajectory = tmp_path / 'trajectory.DAT'
+    write_trajectory(trajectory)
+    (tmp_path / 'study.json').write_text(json.dumps({'dip_bounds': [-45, 45]}))
+    for index in range(3):
+        checkpoint = tmp_path / f'inversion_results_assim_{index}.pkl'
+        result = gif.load(checkpoint)
+        result['dip_latent'] = np.arctanh(np.array([-20., 0., 10., 20., 30.]) / 45.)
+        map_run = tmp_path / f'map-{index}'
+        map_run.mkdir()
+        (map_run / 'selected-member.json').write_text(json.dumps({'member': 1}))
+        member = map_run / 'member-001'
+        member.mkdir()
+        model = np.zeros(2 * 3 * 4 + 1)
+        model[-1] = np.arctanh((index + 1) * 5. / 45.)
+        np.savez(member / 'fit.npz', model=model)
+        result['laplace'] = {'map_run': str(map_run)}
+        with checkpoint.open('wb') as stream:
+            pickle.dump(result, stream)
+
+    assert gif.dip_summary(gif.load(tmp_path / 'inversion_results_assim_1.pkl'), [-45, 45]) == pytest.approx(
+        (-19.2, 29.6, 10.))
+    with pytest.raises(SystemExit):
+        gif.parse_args(['--run-dir', str(tmp_path), '--dip-panel'])
+    args = gif.parse_args(['--run-dir', str(tmp_path), '--no-benchmark', '--x-axis', 'md',
+                           '--trajectory', str(trajectory), '--view-points', '4', '--view-bit-position', '3',
+                           '--plain-panels', '--dip-panel', '--dpi', '25', '--output', str(tmp_path / 'dip.gif')])
+    seen = []
+    savefig = plt.Figure.savefig
+
+    def inspect(fig, *a, **k):
+        axis = next(axis for axis in fig.axes if axis.get_ylabel() == 'Apparent dip [°]')
+        line = next(line for line in axis.lines if line.get_label() == 'MAP apparent dip')
+        band = next(collection for collection in axis.collections if collection.get_label() == 'ensemble p1–p99')
+        seen.append((axis.get_xlim(), np.array(line.get_xdata()), np.array(line.get_ydata()),
+                     band.get_paths()[0].vertices[:, 1]))
+        return savefig(fig, *a, **k)
+
+    monkeypatch.setattr(plt.Figure, 'savefig', inspect)
+    output, count = gif.render(args)
+    assert output.is_file() and count == 3
+    for index, (limits, x, y, band) in enumerate(seen):
+        assert limits == pytest.approx(gif.view_limits([0., 100., 200.], index, 4, 3))
+        assert x == pytest.approx(np.arange(index + 1) * 100.)
+        assert y == pytest.approx(np.arange(1, index + 2) * 5.)
+        assert min(band) == pytest.approx(-19.2) and max(band) == pytest.approx(29.6)

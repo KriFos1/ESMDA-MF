@@ -18,6 +18,8 @@ that point was inverted. ``--plain-panels`` adds the same two maps without the
 variance wash under the washed ones (2 x 2: Rh column, Rv column).
 ``--length-unit m`` labels the horizontal and TVD axes and the positions in the
 titles in metres; the geometry itself stays in feet.
+``--dip-panel`` adds MAP apparent dip and its pointwise ensemble p1-p99 band,
+in the same moving MD window, up to the current logging point.
 
 With ``--trajectory`` the well path, the bit marker, the bit TVD line and the
 position in the titles are the trajectory's own logging points; without it they
@@ -33,6 +35,7 @@ to solve, in m/h.
 """
 
 import argparse
+import json
 import pickle
 from pathlib import Path
 import shutil
@@ -85,8 +88,10 @@ def parse_args(argv=None):
                         help='Logging points between the left edge of the moving view and the bit (K behind, '
                              'N - K ahead; default three quarters of N)')
     parser.add_argument('--plain-panels', action='store_true',
-                        help='Add the Rh and Rv maps without the variance wash under the washed ones '
-                             '(2 x 2: Rh column, Rv column)')
+                         help='Add the Rh and Rv maps without the variance wash under the washed ones '
+                              '(2 x 2: Rh column, Rv column)')
+    parser.add_argument('--dip-panel', action='store_true',
+                        help='Add the MAP apparent dip and ensemble p1-p99 along MD (requires --x-axis md)')
     parser.add_argument('--length-unit', choices=list(FEET_PER_UNIT), default='ft',
                         help='Unit of the horizontal (X / MD / THL) and TVD axes and of the bit position in the '
                              'titles; the inputs and the geometry are in feet either way')
@@ -114,6 +119,8 @@ def parse_args(argv=None):
         parser.error('--lwd needs --trajectory (TVD of the logging points)')
     if args.inversion_speed and args.trajectory is None:
         parser.error('--inversion-speed needs --trajectory (MD of the logging points)')
+    if args.dip_panel and args.x_axis != 'md':
+        parser.error('--dip-panel needs --x-axis md and --trajectory')
     if args.color_limits is not None:
         low, high = args.color_limits
         if not (np.isfinite(low) and np.isfinite(high) and low < high):
@@ -330,6 +337,29 @@ def column_samples(result):
     return samples, depth
 
 
+def dip_summary(result, bounds):
+    """Pointwise physical-dip percentiles and selected 2D MAP, if available."""
+    from apparent_dip import physical_dip
+
+    samples = physical_dip(result['dip_latent'], bounds)
+    if samples.ndim != 1 or not samples.size:
+        raise ValueError('Dip ensemble must be a nonempty vector')
+    low, high = np.percentile(samples, [1, 99])
+    estimate = np.nan
+    laplace = result.get('laplace')
+    if laplace and laplace.get('map_run'):
+        map_run = Path(laplace['map_run'])
+        selection = map_run / 'selected-member.json'
+        member = json.loads(selection.read_text())['member'] if selection.exists() else 0
+        with np.load(map_run / f'member-{member:03d}' / 'fit.npz') as fit:
+            model = fit['model']
+            nx, _, nz = result['dims']
+            if model.shape != (2 * nx * nz + 1,):
+                raise ValueError(f'MAP model in {map_run} does not contain a dip parameter')
+            estimate = float(physical_dip(model[-1], bounds))
+    return float(low), float(high), estimate
+
+
 def collect(args):
     """Pass 1: window extent and path; pass 2: incremental at-bit painting, one snapshot per frame."""
     paths = checkpoint_paths(args.run_dir)
@@ -337,13 +367,17 @@ def collect(args):
         paths = readable_paths(paths)
     if not paths:
         raise RuntimeError(f'No checkpoints in {args.run_dir}')
+    dip = getattr(args, 'dip_panel', False)
+    bounds = json.loads((args.run_dir / 'study.json').read_text())['dip_bounds'] if dip else None
     meta = []
     for path in paths:
         result = load(path)
         meta.append({'index': int(CHECKPOINT_RE.search(path.name).group(1)), 'dims': result['dims'],
                      'spacing': (result['spacing_ft'][0], result['spacing_ft'][2]), 'shift': result['shift_ft'],
                      'fidelity': fidelity_of(result), 'bit': bit_position(result),
-                     'map_seconds': (result.get('laplace') or {}).get('map_seconds')})
+                      'map_seconds': (result.get('laplace') or {}).get('map_seconds')})
+        if dip:
+            meta[-1]['dip'] = dip_summary(result, bounds)
     spacing = meta[0]['spacing']
     origin = (min(m['shift']['x'] for m in meta), min(m['shift']['z'] for m in meta))
     n_x = int(round((max(m['shift']['x'] + m['dims'][0] * spacing[0] for m in meta) - origin[0]) / spacing[0]))
@@ -438,6 +472,15 @@ def render(args):
     if getattr(args, 'inversion_speed', False):
         from field_trajectory import read_trajectory
         speeds = inversion_speeds(meta, read_trajectory(args.trajectory)[:, 2] / FEET_PER_METER)
+    dip_panel = getattr(args, 'dip_panel', False)
+    if dip_panel:
+        # NaNs at missing logging points prevent connecting estimates over gaps.
+        dip_values = np.full((len(well_x), 3), np.nan)
+        for point in meta:
+            dip_values[point['index']] = point['dip']
+        finite_dip = dip_values[np.isfinite(dip_values)]
+        margin = max(1., .08 * np.ptp(finite_dip))
+        dip_limits = (min(0., finite_dip.min()) - margin, max(0., finite_dip.max()) + margin)
 
     workdir = Path(tempfile.mkdtemp(prefix='inversion-gif-'))
     try:
@@ -472,9 +515,10 @@ def render(args):
 
             if plain:
                 # 2 x 2: Rh column and Rv column, the washed maps over the plain ones.
-                fig = plt.figure(figsize=(15, 13))
-                outer = fig.add_gridspec(2, 1, height_ratios=[1.45, 1.], hspace=.2, left=.065, right=.945,
-                                         top=.875, bottom=.055)
+                fig = plt.figure(figsize=(15, 16 if dip_panel else 13))
+                ratios = [1.45, .62, 1.] if dip_panel else [1.45, 1.]
+                outer = fig.add_gridspec(len(ratios), 1, height_ratios=ratios, hspace=.3 if dip_panel else .2,
+                                         left=.065, right=.945, top=.875, bottom=.055)
                 maps_grid = outer[0].subgridspec(2, 2, hspace=.12, wspace=.2)
                 maps = [fig.add_subplot(maps_grid[row, column]) for row in range(2) for column in range(2)]
                 for place, axis in enumerate(maps):
@@ -494,8 +538,9 @@ def render(args):
                     map_colorbar(fig, maps[column::2], norms[key], cmap, f'{quantity[key]} [ohm m]',
                                  fixed=color_limits is not None)
             else:
-                fig = plt.figure(figsize=(15, 15))
-                outer = fig.add_gridspec(2, 1, height_ratios=[2.7, 1.5], hspace=.16)
+                fig = plt.figure(figsize=(15, 18 if dip_panel else 15))
+                ratios = [2.7, .8, 1.5] if dip_panel else [2.7, 1.5]
+                outer = fig.add_gridspec(len(ratios), 1, height_ratios=ratios, hspace=.25 if dip_panel else .16)
                 maps_grid = outer[0].subgridspec(2, 1, hspace=.22)
                 maps = [fig.add_subplot(maps_grid[row]) for row in range(2)]
                 for axis, key in zip(maps, KEYS):
@@ -509,7 +554,24 @@ def render(args):
                     bar.set_label(f'{quantity[key]} [ohm m]')
                 maps[1].set_xlabel(position_label)
 
-            profile_grid = outer[1].subgridspec(1, 2, wspace=.08)
+            if dip_panel:
+                axis = fig.add_subplot(outer[1])
+                through = current['index'] + 1
+                x = well_x[:through]
+                low, high, estimate = dip_values[:through].T
+                axis.fill_between(x, low, high, color='#67a9cf', alpha=.45, label='ensemble p1–p99')
+                axis.plot(x, estimate, color='#124b78', lw=1.6, label='MAP apparent dip')
+                axis.axhline(0, color='0.55', ls='--', lw=.8)
+                axis.axvline(current['bit'][0], color='k', ls=':', lw=1., label='bit')
+                axis.set_xlim(*limits)
+                axis.set_ylim(*dip_limits)
+                label_horizontal_length(axis, *length_maps, label=position_label)
+                axis.set_ylabel('Apparent dip [°]')
+                axis.set_title('Apparent dip at each logging point', fontsize=11)
+                axis.grid(alpha=.25)
+                axis.legend(fontsize=9, loc='upper right', framealpha=.8, ncol=3)
+
+            profile_grid = outer[-1].subgridspec(1, 2, wspace=.08)
             profiles = [fig.add_subplot(profile_grid[0])]
             profiles.append(fig.add_subplot(profile_grid[1], sharey=profiles[0]))
             depth, samples = frame['depth'], frame['samples']
