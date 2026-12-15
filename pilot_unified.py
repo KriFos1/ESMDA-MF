@@ -75,8 +75,19 @@ def truth_target(result, truth, x, z, wx):
     column = int(np.argmin(abs(x - wx[index])))
     top = result['shift_ft']['z'] / 3.28084
     dz = result['spacing_ft'][2] / 3.28084
-    return np.array([np.mean(truth[(z >= top + k * dz) & (z < top + (k + 1) * dz), column])
-                     for k in range(nz)])
+    truth_dz = float(np.median(np.diff(z)))
+    cell_lo, cell_hi = z - truth_dz / 2, z + truth_dz / 2
+    values = np.exp(np.asarray(truth[:, column], dtype=float))
+    targets = np.empty(nz)
+    for k in range(nz):
+        lo, hi = top + k * dz, top + (k + 1) * dz
+        weights = np.maximum(0., np.minimum(hi, cell_hi) - np.maximum(lo, cell_lo))
+        if lo < cell_lo[0]:
+            weights[0] += cell_lo[0] - lo
+        if hi > cell_hi[-1]:
+            weights[-1] += hi - cell_hi[-1]
+        targets[k] = np.log(np.average(values, weights=weights))
+    return targets
 
 
 def assess_checkpoints(directory, truth, x, z, wx):
