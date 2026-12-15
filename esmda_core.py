@@ -106,7 +106,7 @@ def shift_posterior_1d(posterior, nz, movement):
     return fields[:, :, z].reshape(values.shape)
 
 
-ANISOTROPY_PARAMETERIZATIONS = ("probit", "log_clipped")
+ANISOTROPY_PARAMETERIZATIONS = ("probit", "log_clipped", "log")
 
 
 def log_ratio_from_latent(latent, min_ratio=1.0, max_ratio=5.0, anisotropy="probit"):
@@ -117,6 +117,8 @@ def log_ratio_from_latent(latent, min_ratio=1.0, max_ratio=5.0, anisotropy="prob
     isotropic, so Rv = Rh is reachable at finite prior values).
     """
     latent = np.asarray(latent, dtype=float)
+    if anisotropy == "log":
+        return latent
     if anisotropy == "probit":
         return np.log(min_ratio) + np.log(max_ratio / min_ratio) * norm.cdf(latent)
     if anisotropy == "log_clipped":
@@ -134,6 +136,8 @@ def log_rv_from_latent(log_rh, latent, min_ratio=1.0, max_ratio=5.0, log_rv_cap=
 def latent_slope(latent, min_ratio=1.0, max_ratio=5.0, anisotropy="probit"):
     """d ln(Rv/Rh) / d latent (before the Rv cap)."""
     latent = np.asarray(latent, dtype=float)
+    if anisotropy == "log":
+        return np.ones_like(latent)
     if anisotropy == "probit":
         return np.log(max_ratio / min_ratio) * norm.pdf(latent)
     if anisotropy == "log_clipped":
