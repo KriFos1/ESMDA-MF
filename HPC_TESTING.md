@@ -99,6 +99,102 @@ rank pressure. Custom solver grids are now configurable end-to-end
 contract; default unchanged) — responses proved insensitive in the tested
 range, so production keeps the legacy default.
 
+## Full unified nz=80 run launched — 2026-10-07 13:56 UTC
+
+The user requested the full 281-point truth-depth run at nx=33, nz=80 (400 ft
+vertical), with the confirmed unified settings: 400 members, 5 optimized
+members, seed 2026, threshold 250, invariant engagement prior, TV
+`1D 0.1 / 2D 0.05 / step 0.25`, cap 8, projection off, single-update.
+Slurm: comp/energytech, 1 rank, 5 CPUs, 16 GiB, 5-minute job walltime,
+poll cap 5 s, pinned adjoint binary, tolerance 1e-6. BLAS threads pinned
+to 1. Supervised as `runs/benchmark3-unified-nz80-r2-20261007/` with
+status/log files and a live curtain follower.
+
+The first nz=80 launch stalled before checkpoint 0 because ranking performed
+400 dense solves against a diagonal 5280×5280 covariance. `custom_loss` now
+uses an O(n) quadratic form for diagonal covariance vectors; a one-point local
+smoke completed and the restarted full run reached 7 checkpoints in 90 seconds.
+
+## Full unified nz=80 restarted after diagonal-loss optimization
+
+The first attempt (`benchmark3-unified-nz80-20261007`) was terminated after
+point 0 consumed >13 CPU minutes ranking 400 members with repeated dense
+solves of a diagonal covariance. `custom_loss` now accepts a variance vector
+and evaluates its quadratic penalty elementwise; TV-mode controller ranking
+and engagement use that vector representation. The standalone nz80 smoke
+completed point 0 in 10.4 s. Relaunched from index 0 as
+`runs/benchmark3-unified-nz80-r2-20261007/` with the same requested settings.
+Early verification: 31 checkpoints in ~4 min; index 32 hit the substitution
+cap (8 substitutions, 20 2D calls), completed via 1D fallback in 436 s, and
+the controller continued to index 33. At the latest check the supervisor is
+RUNNING and Slurm jobs are active; curtain follower is attached.
+
+## Prior-family pilot — 2026-10-07
+
+`pilot_prior_families.py` compares current blocky, correlated Gaussian, and
+long-block correlated-mixture priors at nx=33/nz=80/ne=400, threshold 250,
+TV `.1/.05/.25`, invariant engagement, zones 16–18 (conductive), 80–82
+(reservoir), 126–128 (fault/transition), plus forced 2D at index 80. Results
+and per-column block statistics: `PRIOR_FAMILY_ASSESSMENT.md` and
+`runs/prior-families-20261007T145702Z/assessment.json`.
+
+Mixture parameters: min ordinary block 50 ft, fault component weight .15 with
+15 ft minimum blocks, within-block residual std .02 log10, interface jitter
+.01 per column, mean-reversion .98. Initial mixture bit-column runs have
+median 27–29 cells and zero runs <5 cells; 1D assimilation partially
+fragments them. The mixture improves reservoir observed fit and forced-2D
+verified fit (74.3 vs 104.1 Gaussian / 118.3 blocky), but its reservoir RMSE
+is worse at index 80 and fault-zone results are mixed. No universal winner;
+blocky remains production baseline pending a second seed and fault-specific
+mixture tuning. One blocky fault-zone wave exhausted its 900 s parallel budget;
+the case was rerun standalone and completed all three indices.
+
+## Cold-start transition diagnostic — 2026-10-09
+
+Cold-started at index 38 and ran through index 60 with Gaussian priors at
+Lx/Lz = 160/150 ft (exact chained-run match) and 80/75 ft (recommended
+correlation lengths). Both still diverged as the bit reached the thin reservoir
+at index 40: RMSE was 0.76–0.86 at 38 but ~0.97–1.07 by 40 and ~0.99–1.11 at
+60; bit-column ensemble spread collapsed to ~0.001–0.003 ln later in the run.
+At index 40, the Lx=80 2D posterior forward-check misfits were 500–692; at
+index 60, Lx=160 misfits were 189,633–193,884. The cold start modestly improves
+the approach point but does not recover the transition. This shows pre-38
+chaining is not the sole cause; the anticipation / mode-mobility / ensemble
+collapse failure is reproducible from a fresh state.
+Artifacts: `runs/coldstart38-gaussian-l160-20261009/` and
+`runs/coldstart38-gaussian-l080-20261009/`.
+
+## Full unified blocky-prior run launched — 2026-10-07
+
+User selected the blocky prior for the full run. Launched all 281 points as
+`runs/benchmark3-unified-blocky-nz80-20261007/`: nx=33, nz=80 (5 ft cells),
+400 members, 5 optimized members, seed 2026, threshold 250, invariant
+engagement prior, TV `1D .1 / 2D .05 / step .25`, cap 8, projection off,
+blocky prior with switch probability .05. Supervised status/log plus detached
+live curtain follower are recorded alongside the run. BLAS threads pinned to
+1; Slurm comp/energytech, 5 CPUs, 16 GiB, 5-minute task walltime, poll cap 5 s.
+Startup verified: 5 checkpoints within ~80 s; run active.
+
+User then stopped the blocky run at index 32 (32 checkpoints, no completed
+2D update in the fault stretch; status marked FAILED by the requested stop).
+All in-flight Slurm tasks and its curtain follower were canceled.
+
+## Full unified mixture-prior run launched — 2026-10-07
+
+Restarted the full 281 points as `runs/benchmark3-unified-mixture-nz80-20261007/`
+using the same nx=33/nz=80, ne=400, threshold250, invariant engagement, TV
+.1/.05/.25, cap8, seed2026 configuration, changing only prior style to
+`mixture` with minimum ordinary block 50 ft, fault fraction .15 / minimum
+fault block 15 ft, within-block std .02 log10, interface jitter .01 and
+value correlation .98. Supervised status/log and curtain follower are active.
+Startup verified: 6 checkpoints in 90 s, index 6 progressing; no Slurm job
+was active at that moment (0D/1D is local).
+
+User-terminated at index 126 on 2026-10-07 21:26 UTC: 126 checkpoints
+(indices 0–125), with index 126 in its 1D stage. Supervisor recorded FAILED
+for the requested termination; the active Slurm array and curtain follower
+were stopped. No full-run conclusion should be drawn from this partial run.
+
 # Unified moving-window domain (branch 2D-curtain) — 2026-10-06
 
 Phase 1 implementation of the unified-domain redesign (design agreed
