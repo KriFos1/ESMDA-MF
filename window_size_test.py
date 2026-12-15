@@ -65,8 +65,11 @@ def overlap_weights(centers_ft, edges_ft, cell_ft):
                           - np.maximum(edges_ft[index], low))
         weights[index] = span / (high - low)
     totals = weights.sum(axis=1, keepdims=True)
-    if (totals <= 0).any():
-        raise ValueError('Window cell does not overlap the truth grid')
+    outside = np.flatnonzero(totals[:, 0] <= 0)
+    for index in outside:
+        center = .5 * (edges_ft[index] + edges_ft[index + 1])
+        weights[index, int(np.argmin(abs(centers_ft - center)))] = 1.
+    totals = weights.sum(axis=1, keepdims=True)
     return weights / totals
 
 
