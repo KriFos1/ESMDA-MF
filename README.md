@@ -162,6 +162,9 @@ fidelity) and the per-point reduced misfit with the escalation threshold.
 (`--interval`, default 60 s), so the curtain grows during a run. 1D-only
 points appear as single-cell columns at the bit.
 
+For a field-data run without a known model, add `--no-benchmark`. The layout
+then contains only the estimated Rh and Rv panels and the misfit strip.
+
 ## Gated EnIF-MDA chain with a 2D MAP/Laplace stage (Benchmark-3)
 
 This is the production inversion. A 1D EnIF-MDA chain runs on a moving 33 × 80 window of
